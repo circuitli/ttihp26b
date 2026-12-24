@@ -1,0 +1,145 @@
+name: gds
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/*.*'
+      - 'test/Makefile'
+      - 'test/tb.*'
+      - 'test/test.py'
+      - 'formal/project.js'
+      - 'formal/project.xml'
+      - '.github/workflows/gds.yaml'
+
+  workflow_run:
+    workflows: ["macros"]
+    types:
+      - completed
+
+  workflow_dispatch:
+
+# =========================================================================
+# CONCURRENCY MANAGER (Cancels excessive outdated runs)
+# =========================================================================
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gds:
+    if: ${{ github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: checkout repo
+        uses: actions/checkout@v6
+        with:
+          # 1. Pull down the structure completely
+          submodules: recursive
+          # 2. Prevent stale build snapshots from sticking around
+          clean: true 
+
+      # 🔍 1. EXTRACT RUN ID (Handles manual buttons natively)
+      - name: Resolve Macro Run ID
+        id: resolve-id
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_run" ]; then
+            echo "run_id=${{ github.event.workflow_run.id }}" >> $GITHUB_OUTPUT
+          else
+            # Finds the absolute latest successful macros workflow run ID natively via GitHub CLI
+            LATEST_ID=$(gh run list --workflow="macros.yaml" --status=success --limit=1 --json databaseId -q '.[0].databaseId')
+            echo "run_id=$LATEST_ID" >> $GITHUB_OUTPUT
+          fi
+                
+        # 📦 2. SAFE GITHUB ARTIFACT DOWNLOADER (Bypasses v4 run-id 404 bugs)
+      - name: Download Precompiled Macro Artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ steps.resolve-id.outputs.run_id }}
+        run: |
+          echo "Checking for macro artifacts in run: $RUN_ID..."
+          
+          # Attempt to download the artifact via GitHub CLI; suppress 404 failure code
+          if gh run download "$RUN_ID" --name precompiled-macros --dir macros/ 2>/dev/null; then
+            echo "Successfully loaded precompiled macros."
+          else
+            echo "No macros directory found."
+            exit -1
+            #echo "No precompiled macros found or run doesn't exist yet. Creating empty layout placeholder."
+            # Touch a dummy file so the build flow downstream doesn't stall on a completely empty folder
+            #touch macros/.placeholder
+          fi
+
+      - name: Build GDS
+        uses: TinyTapeout/tt-gds-action@ttihp26b
+        with:
+          pdk: ihp-sg13g2
+
+  precheck:
+    needs: gds
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Run Tiny Tapeout Precheck
+        uses: TinyTapeout/tt-gds-action/precheck@ttihp26b
+          
+  gl_test:
+    needs: gds
+    runs-on: ubuntu-24.04
+    steps:
+      - name: checkout repo
+        uses: actions/checkout@v6
+        with:
+          # 1. Pull down the structure completely
+          submodules: recursive
+          # 2. Prevent stale build snapshots from sticking around
+          clean: true 
+
+      # 🔍 1. EXTRACT RUN ID (Handles manual buttons natively)
+      - name: Resolve Macro Run ID
+        id: resolve-id
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_run" ]; then
+            echo "run_id=${{ github.event.workflow_run.id }}" >> $GITHUB_OUTPUT
+          else
+            # Finds the absolute latest successful macros workflow run ID natively via GitHub CLI
+            LATEST_ID=$(gh run list --workflow="macros.yaml" --status=success --limit=1 --json databaseId -q '.[0].databaseId')
+            echo "run_id=$LATEST_ID" >> $GITHUB_OUTPUT
+          fi
+
+       # 📦 2. SAFE GITHUB ARTIFACT DOWNLOADER (Bypasses v4 run-id 404 bugs)
+      - name: Download Precompiled Macro Artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ steps.resolve-id.outputs.run_id }}
+        run: |
+          echo "Checking for macro artifacts in run: $RUN_ID..."
+          
+          # Attempt to download the artifact via GitHub CLI; suppress 404 failure code
+          if gh run download "$RUN_ID" --name precompiled-macros --dir macros/ 2>/dev/null; then
+            echo "Successfully loaded precompiled macros."
+          else
+            echo "No macros directory found."
+            exit -1
+            #echo "No precompiled macros found or run doesn't exist yet. Creating empty layout placeholder."
+            # Touch a dummy file so the build flow downstream doesn't stall on a completely empty folder
+            #touch macros/.placeholder
+          fi
+
+      - name: GL test
+        uses: TinyTapeout/tt-gds-action/gl_test@ttihp26b
+
+  viewer:
+    needs: [gds]
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write # to deploy to Pages
+      id-token: write # to verify the deployment originates from an appropriate source
+    steps:
+      - uses: TinyTapeout/tt-gds-action/viewer@ttihp26b
+
+  
